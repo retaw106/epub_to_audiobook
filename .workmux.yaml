@@ -1,0 +1,36 @@
+# workmux project configuration
+# For global settings, edit ~/.config/workmux/config.yaml
+# All options below are commented out - uncomment to override defaults.
+
+merge_strategy: rebase
+main_branch: own
+
+# Prefix added to worktree directories and tmux window names.
+worktree_prefix: "epub-"
+
+post_create:
+  # - "<global>"
+  - uv venv
+  - uv pip install -r requirements.txt
+
+# pre_merge:
+#   - "<global>"
+#   - cargo test
+#   - cargo clippy -- -D warnings
+
+# pre_remove:
+#   - mkdir -p "$WM_PROJECT_ROOT/artifacts/$WM_HANDLE"
+#   - cp -r test-results/ "$WM_PROJECT_ROOT/artifacts/$WM_HANDLE/"
+
+# File operations when creating a worktree.
+files:
+  # Files to copy (useful for .env files that need to be unique).
+  copy:
+    - .env
+  #   - output
+  # Use "<global>" to inherit from global config.
+  symlink:
+    - .claude/settings.local.json
+
+sandbox:
+  enabled: false
