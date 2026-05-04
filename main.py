@@ -6,6 +6,7 @@ from audiobook_generator.core.audiobook_generator import AudiobookGenerator
 from audiobook_generator.tts_providers.base_tts_provider import (
     get_supported_tts_providers,
 )
+from audiobook_generator.tts_providers.mimo_tts_provider import get_mimo_supported_voices
 from audiobook_generator.utils.log_handler import setup_logging, generate_unique_log_path
 
 
@@ -17,7 +18,7 @@ def handle_args():
         "--tts",
         choices=get_supported_tts_providers(),
         default=get_supported_tts_providers()[0],
-        help="Choose TTS provider (default: azure). azure: Azure Cognitive Services, openai: OpenAI TTS API. When using azure, environment variables MS_TTS_KEY and MS_TTS_REGION must be set. When using openai, environment variable OPENAI_API_KEY must be set.",
+        help="Choose TTS provider (default: azure). azure: Azure Cognitive Services, openai: OpenAI TTS API, edge: Edge TTS, piper: Piper TTS, mimo: MiMo V2.5 TTS. When using azure, environment variables MS_TTS_KEY and MS_TTS_REGION must be set. When using openai, environment variable OPENAI_API_KEY must be set. When using mimo, environment variable MIMO_API_KEY must be set.",
     )
     parser.add_argument(
         "--log",
@@ -42,9 +43,13 @@ def handle_args():
     )
     parser.add_argument(
         "--newline_mode",
-        choices=["single", "double", "none"],
+        choices=["single", "double", "none", "zero"],
         default="double",
-        help="Choose the mode of detecting new paragraphs: 'single', 'double', or 'none'. 'single' means a single newline character, while 'double' means two consecutive newline characters. 'none' means all newline characters will be replace with blank so paragraphs will not be detected. (default: double, works for most ebooks but will detect less paragraphs for some ebooks)",
+        help="Choose the mode of detecting new paragraphs: 'single', 'double', 'none', or 'zero'. "
+             "'single' means a single newline character, while 'double' means two consecutive newline characters. "
+             "'none' means all newline characters will be replaced with blank so paragraphs will not be detected. "
+             "'zero' detects paragraph boundaries directly from HTML <p> tags by injecting break strings into the DOM before text extraction. "
+             "Use 'zero' for EPUBs with </p><p> paragraph separators without newlines. (default: double, works for most ebooks)",
     )
     parser.add_argument(
         "--title_mode",
@@ -201,6 +206,19 @@ def handle_args():
         "--piper_length_scale",
         default=1.0,
         help="Phoneme length, a.k.a. speaking rate",
+    )
+
+    mimo_tts_group = parser.add_argument_group(title="mimo specific")
+    mimo_tts_group.add_argument(
+        "--mimo_style",
+        default=None,
+        help="MiMo TTS 风格指令（如 '温柔讲述风'、'东北话'、'开心'）",
+    )
+    mimo_tts_group.add_argument(
+        "--mimo_voice",
+        default=None,
+        choices=get_mimo_supported_voices(),
+        help="MiMo TTS 音色选择（默认: mimo_default）",
     )
 
     args = parser.parse_args()

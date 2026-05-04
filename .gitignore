@@ -45,3 +45,5 @@ piper_models/*
 test.py
 
 logs/
+
+tmp/

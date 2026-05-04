@@ -19,6 +19,7 @@ class GeneralConfig:
         self.remove_endnotes = getattr(args, 'remove_endnotes', None)
         self.remove_reference_numbers = getattr(args, 'remove_reference_numbers', None)
         self.search_and_replace_file = getattr(args, 'search_and_replace_file', None)
+        self.chapter_list = getattr(args, 'chapter_list', None)
 
         # TTS provider: common arguments
         self.tts = getattr(args, 'tts', None)
@@ -48,6 +49,10 @@ class GeneralConfig:
         self.piper_noise_w_scale = getattr(args, 'piper_noise_w_scale', None)
         self.piper_length_scale = getattr(args, 'piper_length_scale', None)
         self.piper_sentence_silence = getattr(args, 'piper_sentence_silence', None)
+
+        # TTS provider: MiMo specific arguments
+        self.mimo_style = getattr(args, 'mimo_style', None)
+        self.mimo_voice = getattr(args, 'mimo_voice', None)
 
     def __str__(self):
         return ",\n".join(f"{key}={value}" for key, value in self.__dict__.items())

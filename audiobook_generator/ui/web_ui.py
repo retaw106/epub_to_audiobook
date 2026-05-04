@@ -14,8 +14,11 @@ from audiobook_generator.tts_providers.openai_tts_provider import get_openai_sup
     get_openai_supported_voices, get_openai_instructions_example, get_openai_supported_output_formats
 from audiobook_generator.tts_providers.piper_tts_provider import get_piper_supported_languages, \
     get_piper_supported_voices, get_piper_supported_qualities, get_piper_supported_speakers
+from audiobook_generator.tts_providers.mimo_tts_provider import get_mimo_supported_voices, \
+    get_mimo_supported_output_formats
 from audiobook_generator.utils.log_handler import generate_unique_log_path
 from main import main
+from audiobook_generator.ui.chapter_selection import get_epub_chapter_count, validate_chapter_input, parse_chapter_input
 
 selected_tts = "Edge"
 running_process: Optional[Process] = None
@@ -48,12 +51,13 @@ def get_piper_supported_speakers_gui(language, voice, quality):
 
 
 def process_ui_form(input_file, output_dir, worker_count, log_level, output_text, preview,
-                    search_and_replace_file, title_mode, new_line_mode, chapter_start, chapter_end, remove_endnotes, remove_reference_numbers,
+                    search_and_replace_file, title_mode, new_line_mode, chapter_start, chapter_end, chapter_mode, chapter_input, remove_endnotes, remove_reference_numbers,
                     model, voices, speed, openai_output_format, instructions,
                     azure_language, azure_voice, azure_output_format, azure_break_duration,
                     edge_language, edge_voice, edge_output_format, proxy, edge_voice_rate, edge_volume, edge_pitch, edge_break_duration,
                     piper_executable_path, piper_docker_image, piper_language, piper_voice, piper_quality, piper_speaker,
-                    piper_noise_scale, piper_noise_w_scale, piper_length_scale, piper_sentence_silence):
+                    piper_noise_scale, piper_noise_w_scale, piper_length_scale, piper_sentence_silence,
+                    mimo_voice, mimo_output_format, mimo_style):
 
     config = GeneralConfig(None)
     config.input_file = input_file.name if hasattr(input_file, 'name') else input_file
@@ -66,8 +70,17 @@ def process_ui_form(input_file, output_dir, worker_count, log_level, output_text
 
     config.title_mode = title_mode
     config.newline_mode = new_line_mode
-    config.chapter_start = chapter_start
-    config.chapter_end = chapter_end
+    if chapter_mode == "离散选择":
+        err = validate_chapter_input(chapter_input, 0)
+        if err:
+            raise ValueError(f"章节输入无效：{err}")
+        config.chapter_list = parse_chapter_input(chapter_input)
+        config.chapter_start = 1
+        config.chapter_end = -1
+    else:
+        config.chapter_list = None
+        config.chapter_start = chapter_start
+        config.chapter_end = chapter_end
     config.remove_endnotes = remove_endnotes
     config.remove_reference_numbers = remove_reference_numbers
     config.search_and_replace_file = search_and_replace_file.name if hasattr(search_and_replace_file, 'name') else search_and_replace_file
@@ -106,6 +119,11 @@ def process_ui_form(input_file, output_dir, worker_count, log_level, output_text
         config.piper_noise_w_scale = piper_noise_w_scale
         config.piper_length_scale = piper_length_scale
         config.piper_sentence_silence = piper_sentence_silence
+    elif selected_tts == "MiMo":
+        config.tts = "mimo"
+        config.voice_name = mimo_voice
+        config.output_format = mimo_output_format
+        config.mimo_style = mimo_style if mimo_style else None
     else:
         raise ValueError("Unsupported TTS provider selected")
 
@@ -128,6 +146,29 @@ def terminate_audiobook_generator():
         running_process.terminate()
         running_process = None
         print("Audiobook generator terminated manually")
+
+def on_epub_uploaded(file):
+    """EPUB 上传后，动态更新两个滑块的 maximum 值。"""
+    if file is None:
+        return gr.update(), gr.update(), 0
+    try:
+        path = file.name if hasattr(file, 'name') else str(file)
+        total = get_epub_chapter_count(path)
+        return (
+            gr.update(maximum=total, value=1),
+            gr.update(maximum=total, value=total),
+            total,
+        )
+    except Exception:
+        return gr.update(), gr.update(), 0
+
+
+def on_chapter_input_change(text, total):
+    err = validate_chapter_input(text, total)
+    if err:
+        return gr.update(value=f"**错误：** {err}", visible=True)
+    return gr.update(value="", visible=False)
+
 
 def host_ui(config):
     default_output_dir = os.path.join("audiobook_output", datetime.now().strftime("%Y-%m-%d_%H-%M-%S"))
@@ -160,18 +201,62 @@ def host_ui(config):
 
             title_mode = gr.Dropdown(["auto", "tag_text", "first_few"], label="Title Mode", value="auto",
                                      interactive=True, info="Choose the parse mode for chapter title.")
-            new_line_mode = gr.Dropdown(["single", "double", "none"], label="New Line Mode", value="double",
-                                 interactive=True, info="Choose the mode of detecting new paragraphs")
-            chapter_start = gr.Slider(minimum=1, maximum=100, step=1, label="Chapter Start", value=1,
-                                      interactive=True, info="Select chapter start index (default: 1)")
-            chapter_end = gr.Slider(minimum=-1, maximum=100, step=1, label="Chapter End", value=-1,
-                                    interactive=True, info="Chapter end index (default: -1, means last chapter)")
+            new_line_mode = gr.Dropdown(["single", "double", "none", "zero"], label="New Line Mode", value="double",
+                                 interactive=True, info="Choose the mode of detecting new paragraphs. 'zero' detects boundaries from HTML <p> tags directly, useful for EPUBs with </p><p> separators.")
+            chapter_mode = gr.Radio(
+                choices=["连续范围", "离散选择"],
+                value="连续范围",
+                label="章节选择模式",
+                interactive=True,
+            )
+
+            # 连续范围组（默认可见）
+            with gr.Group(visible=True) as range_group:
+                chapter_start = gr.Slider(minimum=1, maximum=999, step=1, label="Chapter Start", value=1,
+                                          interactive=True, info="起始章节编号（默认：1）")
+                chapter_end = gr.Slider(minimum=-1, maximum=999, step=1, label="Chapter End", value=-1,
+                                        interactive=True, info="结束章节编号（默认：-1 表示最后一章）")
+
+            # 离散选择组（默认隐藏）
+            with gr.Group(visible=False) as discrete_group:
+                chapter_input = gr.Textbox(
+                    label="章节列表",
+                    placeholder="例如：1,3,5 或 1-5,8,10-12",
+                    interactive=True,
+                    info="输入单个编号、逗号分隔列表或短横线范围，支持混合。",
+                )
+                chapter_input_error = gr.Markdown(value="", visible=False)
+
+            # 用于存储 EPUB 章节总数的状态
+            epub_chapter_count = gr.State(value=0)
+
             with gr.Column():
                 remove_endnotes = gr.Checkbox(label="Remove Endnotes", value=False, info="Remove endnotes from text")
 
                 remove_reference_numbers = gr.Checkbox(label="Remove Reference Numbers", value=False,
                                                        info="Remove reference numbers from text")
 
+
+        chapter_mode.change(
+            fn=lambda m: (
+                gr.update(visible=(m == "连续范围")),
+                gr.update(visible=(m == "离散选择")),
+            ),
+            inputs=chapter_mode,
+            outputs=[range_group, discrete_group],
+        )
+
+        chapter_input.change(
+            fn=on_chapter_input_change,
+            inputs=[chapter_input, epub_chapter_count],
+            outputs=chapter_input_error,
+        )
+
+        input_file.change(
+            fn=on_epub_uploaded,
+            inputs=input_file,
+            outputs=[chapter_start, chapter_end, epub_chapter_count],
+        )
 
         gr.Markdown("---")
         with gr.Tabs(selected="edge_tab_id"):
@@ -288,6 +373,13 @@ def host_ui(config):
                         with gr.Row(equal_height=True):
                             piper_length_scale = gr.Slider(minimum=0.0, maximum=5.0, step=0.1, label="Audio Length Scale", value=1.0)
                             piper_sentence_silence = gr.Slider(minimum=0.0, maximum=2.0, step=0.1, label="Sentence Silence", value=0.2)
+            with gr.Tab("MiMo", id="mimo_tab_id") as mimo_tab:
+                gr.Markdown("It is expected that user configured: `MIMO_API_KEY` in the environment variables. Optionally `MIMO_BASE_URL` can be set to overwrite MiMo API endpoint.")
+                with gr.Row(equal_height=True):
+                    mimo_voice = gr.Dropdown(get_mimo_supported_voices(), value="mimo_default", label="Voice", interactive=True)
+                    mimo_output_format = gr.Dropdown(get_mimo_supported_output_formats(), value="mp3", label="Output Format", interactive=True)
+                    mimo_style = gr.Textbox(label="Style", value="", interactive=True, info="Style instruction (e.g., '温柔讲述风', '东北话', '开心'). Leave empty for default.")
+                mimo_tab.select(on_tab_change, inputs=None, outputs=None)
         gr.Markdown("---")
         with gr.Row(equal_height=True):
             gr.Button("Stop").click(
@@ -298,12 +390,13 @@ def host_ui(config):
                 fn=process_ui_form,
                 inputs=[
                     input_file, output_dir, worker_count, log_level, output_text, preview,
-                    search_and_replace_file, title_mode, new_line_mode, chapter_start, chapter_end, remove_endnotes, remove_reference_numbers,
+                    search_and_replace_file, title_mode, new_line_mode, chapter_start, chapter_end, chapter_mode, chapter_input, remove_endnotes, remove_reference_numbers,
                     model, voices, speed, openai_output_format, instructions,
                     azure_language, azure_voice, azure_output_format, azure_break_duration,
                     edge_language, edge_voice, edge_output_format, proxy, edge_voice_rate, edge_volume, edge_pitch, edge_break_duration,
                     piper_executable_path, piper_docker_image, piper_language, piper_voice, piper_quality, piper_speaker,
-                    piper_noise_scale, piper_noise_w_scale, piper_length_scale, piper_sentence_silence
+                    piper_noise_scale, piper_noise_w_scale, piper_length_scale, piper_sentence_silence,
+                    mimo_voice, mimo_output_format, mimo_style
                 ],
                 outputs=None)
         with gr.Row():

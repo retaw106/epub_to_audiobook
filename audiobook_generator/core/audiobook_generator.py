@@ -85,6 +85,27 @@ class AudiobookGenerator:
         idx, title, text, book_parser = args
         return idx, self.process_chapter(idx, title, text, book_parser)
 
+    def _select_chapters_by_list(
+        self,
+        chapters: list,
+        chapter_list: list,
+    ) -> list:
+        """按离散索引列表过滤章节，返回 (title, text, original_idx) 三元组。"""
+        total = len(chapters)
+        invalid = [i for i in chapter_list if i < 1 or i > total]
+        if invalid:
+            raise ValueError(
+                f"Chapter indices {invalid} are out of range [1, {total}]."
+            )
+        # 去重并保序
+        seen = set()
+        result = []
+        for i in chapter_list:
+            if i not in seen:
+                seen.add(i)
+                result.append((chapters[i - 1][0], chapters[i - 1][1], i))
+        return result
+
     def run(self):
         try:
             logger.info("Starting audiobook generation...")
@@ -97,6 +118,52 @@ class AudiobookGenerator:
             chapters = [(title, text) for title, text in chapters if text.strip()]
 
             logger.info(f"Chapters count: {len(chapters)}.")
+
+            # Discrete chapter selection mode
+            if self.config.chapter_list is not None:
+                logger.info(f"Using discrete chapter selection: {self.config.chapter_list}")
+                selected = self._select_chapters_by_list(chapters, self.config.chapter_list)
+                total_characters = sum(len(text) for _, text, _ in selected)
+                logger.info(f"Total characters in selected book chapters: {total_characters}")
+                rough_price = tts_provider.estimate_cost(total_characters)
+                logger.info(f"Estimate book voiceover would cost you roughly: ${rough_price:.2f}\n")
+
+                if self.config.no_prompt:
+                    logger.info("Skipping prompt as passed parameter no_prompt")
+                elif self.config.preview:
+                    logger.info("Skipping prompt as in preview mode")
+                else:
+                    confirm_conversion()
+
+                tasks = [
+                    (idx, title, text, book_parser)
+                    for title, text, idx in selected
+                ]
+
+                failed_chapters = []
+
+                with multiprocessing.Pool(
+                    processes=self.config.worker_count,
+                    initializer=setup_logging,
+                    initargs=(self.config.log, self.config.log_file, True)
+                ) as pool:
+                    results = list(pool.imap_unordered(self.process_chapter_wrapper, tasks))
+
+                    for idx, success in results:
+                        if not success:
+                            # Find title from selected list
+                            title = next((t for t, _, i in selected if i == idx), "Unknown")
+                            failed_chapters.append((idx, title))
+
+                if failed_chapters:
+                    logger.warning("The following chapters failed to convert:")
+                    for idx, title in failed_chapters:
+                        logger.warning(f"  - Chapter {idx}: {title}")
+                    logger.info(f"Conversion completed with {len(failed_chapters)} failed chapters. Check your output directory: {self.config.output_folder} and log file: {self.config.log_file} for more details.")
+                else:
+                    logger.info(f"All chapters converted successfully. Check your output directory: {self.config.output_folder}")
+
+                return
 
             # Check chapter start and end args
             if self.config.chapter_start < 1 or self.config.chapter_start > len(chapters):

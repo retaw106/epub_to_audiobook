@@ -3,7 +3,7 @@ import re
 from typing import List, Tuple
 
 import ebooklib
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString
 from ebooklib import epub
 
 from audiobook_generator.book_parsers.base_book_parser import BaseBookParser
@@ -39,24 +39,46 @@ class EpubBookParser(BaseBookParser):
             return self.book.get_metadata("DC", "creator")[0][0]
         return "Unknown"
 
+    @staticmethod
+    def _inject_break_string_into_paragraphs(soup, break_string):
+        """Inject break_string into each <p> tag by appending a NavigableString child."""
+        for p_tag in soup.find_all("p"):
+            p_tag.append(NavigableString(break_string))
+        return soup
+
     def get_chapters(self, break_string) -> List[Tuple[str, str]]:
         chapters = []
         search_and_replaces = self.get_search_and_replaces()
-        for item in self.book.get_items_of_type(ebooklib.ITEM_DOCUMENT):
+
+        # Build spine order lookup: item_id -> position in reading order
+        spine_order = {item_id: idx for idx, (item_id, _linear) in enumerate(self.book.spine)}
+        # Get all document items sorted by spine order (reading order)
+        doc_items = sorted(
+            self.book.get_items_of_type(ebooklib.ITEM_DOCUMENT),
+            key=lambda item: spine_order.get(item.get_id(), len(spine_order)),
+        )
+
+        for item in doc_items:
             content = item.get_content()
             soup = BeautifulSoup(content, "lxml-xml")
-            raw = soup.get_text(strip=False)
-            logger.debug(f"Raw text: <{raw[:]}>")
-
-            # Replace excessive whitespaces and newline characters based on the mode
-            if self.config.newline_mode == "single":
-                cleaned_text = re.sub(r"[\n]+", break_string, raw.strip())
-            elif self.config.newline_mode == "double":
-                cleaned_text = re.sub(r"[\n]{2,}", break_string, raw.strip())
-            elif self.config.newline_mode == "none":
-                cleaned_text = re.sub(r"[\n]+", " ", raw.strip())
+            if self.config.newline_mode == "zero":
+                for br in soup.find_all("br"):
+                    br.replace_with(NavigableString(" "))
+                self._inject_break_string_into_paragraphs(soup, break_string)
+                cleaned_text = soup.get_text(strip=False).strip()
             else:
-                raise ValueError(f"Invalid newline mode: {self.config.newline_mode}")
+                raw = soup.get_text(strip=False)
+                logger.debug(f"Raw text: <{raw[:]}>")
+
+                # Replace excessive whitespaces and newline characters based on the mode
+                if self.config.newline_mode == "single":
+                    cleaned_text = re.sub(r"[\n]+", break_string, raw.strip())
+                elif self.config.newline_mode == "double":
+                    cleaned_text = re.sub(r"[\n]{2,}", break_string, raw.strip())
+                elif self.config.newline_mode == "none":
+                    cleaned_text = re.sub(r"[\n]+", " ", raw.strip())
+                else:
+                    raise ValueError(f"Invalid newline mode: {self.config.newline_mode}")
 
             logger.debug(f"Cleaned text step 1: <{cleaned_text[:]}>")
             cleaned_text = re.sub(r"\s+", " ", cleaned_text)
